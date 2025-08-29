@@ -1,0 +1,111 @@
+Aplicatie_Dima — Ghid rapid de deploy pe Ubuntu
+
+1) Pachete necesare (Ubuntu)
+- Actualizează și instalează pachetele de bază:
+  sudo apt-get update
+  sudo apt-get install -y python3 python3-venv python3-pip postgresql
+  # doar dacă psycopg2 cere capete de compilare:
+  # sudo apt-get install -y libpq-dev build-essential
+
+2) Crearea bazei de date și a utilizatorului
+- Creează baza de date și user-ul aplicației, apoi acordă permisiuni:
+  sudo -u postgres psql -c "CREATE DATABASE aplicatie_dima;"
+  sudo -u postgres psql -d aplicatie_dima -c "CREATE ROLE app_user WITH LOGIN PASSWORD 'app_password';"
+  sudo -u postgres psql -d aplicatie_dima -c "GRANT ALL ON SCHEMA public TO app_user;"
+  sudo -u postgres psql -d aplicatie_dima -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_user;"
+
+- Aplică schema (din folderul proiectului unde există schema.sql):
+  PGPASSWORD='app_password' psql -U app_user -h localhost -d aplicatie_dima -f schema.sql
+
+3) Transferul proiectului pe server
+
+Metoda A — Git (recomandată)
+- Pe Windows (în folderul proiectului):
+  # inițializează repo, adaugă fișierele
+  git init
+  git add app.py schema.sql symbols.json
+  pip freeze > requirements.txt
+  git add requirements.txt .gitignore
+  git commit -m "Initial commit"
+  git remote add origin <git@github.com:org/repo.git>
+  git push -u origin main
+
+- Pe serverul Ubuntu:
+  sudo apt-get install -y git
+  git clone <git@github.com:org/repo.git> /opt/aplicatie_dima
+  cd /opt/aplicatie_dima
+
+Metoda B — Arhivă + scp (rapid, fără repo)
+- Pe Windows (Git Bash):
+  tar -czf aplicatie_dima.tgz app.py schema.sql symbols.json
+  scp aplicatie_dima.tgz user@server:/opt/
+
+- Pe server:
+  mkdir -p /opt/aplicatie_dima
+  tar -xzf /opt/aplicatie_dima.tgz -C /opt/aplicatie_dima
+  cd /opt/aplicatie_dima
+
+4) Pregătirea mediului Python (nu transfera .venv; creează-l pe server)
+  python3 -m venv .venv
+  source .venv/bin/activate
+  pip install -U pip
+  # fie din requirements.txt, fie direct pachetele folosite
+  # varianta 1 (cu requirements.txt):
+  pip install -r requirements.txt
+  # varianta 2 (direct):
+  # pip install binance-connector websockets psycopg2-binary python-dotenv nest-asyncio
+
+5) Configurare variabile de mediu / fișiere
+- Creează fișierul config_db.env lângă app.py:
+  DB_NAME=aplicatie_dima
+  DB_USER=app_user
+  DB_PASSWORD=app_password
+  DB_HOST=localhost
+  DB_PORT=5432
+
+- Creează fișierul binance_ws_url.env:
+  BINANCE_WS_URL=wss://stream.binance.com:9443/stream
+
+- Verifică/creează symbols.json (exemplu):
+  {"symbols": ["BTCUSDT", "ETHUSDT"]}
+
+- (Opțional) Setează limita locală per parte (bids/asks) — implicit 5000:
+  export ORDER_BOOK_LOCAL_LIMIT=5000
+
+6) Rulare
+  source .venv/bin/activate
+  python app.py
+
+7) Verificări rapide (opțional)
+  PGPASSWORD='app_password' psql -U app_user -h localhost -d aplicatie_dima -c "\\dt"
+  PGPASSWORD='app_password' psql -U app_user -h localhost -d aplicatie_dima -c "SELECT COUNT(*) FROM public.prices;"
+
+8) (Opțional) Rulare ca serviciu systemd
+- Creează fișierul /etc/systemd/system/aplicatie_dima.service cu conținut minimal:
+  [Unit]
+  Description=Aplicatie Dima
+  After=network.target postgresql.service
+
+  [Service]
+  WorkingDirectory=/opt/aplicatie_dima
+  Environment=PYTHONUNBUFFERED=1
+  # (opțional) dacă vrei un .env consolidat:
+  # EnvironmentFile=/opt/aplicatie_dima/.env
+  ExecStart=/opt/aplicatie_dima/.venv/bin/python /opt/aplicatie_dima/app.py
+  Restart=always
+  User=www-data
+  Group=www-data
+
+  [Install]
+  WantedBy=multi-user.target
+
+- Activează și pornește serviciul:
+  sudo systemctl daemon-reload
+  sudo systemctl enable aplicatie_dima
+  sudo systemctl start aplicatie_dima
+  sudo journalctl -u aplicatie_dima -f
+
+Note:
+- Nu urca în git date sensibile (parole, chei). Ține fișierele .env doar pe server.
+- Nu transfera directorul .venv de pe Windows; creează-l pe Ubuntu.
+- Schema `schema.sql` este aliniată cu inserțiile din app.py și poate fi reaplicată oricând (idempotent pe CREATE IF NOT EXISTS).

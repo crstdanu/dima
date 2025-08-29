@@ -1,0 +1,12 @@
+binance-connector==3.12.0
+certifi==2025.8.3
+charset-normalizer==3.4.3
+idna==3.10
+nest-asyncio==1.6.0
+psycopg2-binary==2.9.10
+pycryptodome==3.23.0
+python-dotenv==1.1.1
+requests==2.32.5
+urllib3==2.5.0
+websocket-client==1.8.0
+websockets==15.0.1

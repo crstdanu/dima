@@ -1,0 +1,75 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Packaging / build
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+pip-wheel-metadata/
+
+# Virtual environments
+.env
+.env.*
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Tests / coverage / type checkers
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.mypy_cache/
+.pytype/
+coverage.xml
+nosetests.xml
+test-results.xml
+.cache/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.code-workspace
+
+# OS / file explorer
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and temporary files
+logs/
+*.log
+/tmp/
+*.swp
+
+# Local data/exports (keep schema, but ignore common exports)
+prices_last_*.csv
+*.sqlite
+*.db
+
+# App config secrets (keep out of git)
+config_db.env
+binance_ws_url.env
+
+# Jupyter (if any)
+.ipynb_checkpoints/
