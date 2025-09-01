@@ -3,7 +3,7 @@ Aplicatie_Dima — Ghid rapid de deploy pe Ubuntu
 1) Pachete necesare (Ubuntu)
 - Actualizează și instalează pachetele de bază:
   sudo apt-get update
-  sudo apt-get install -y python3 python3-venv python3-pip postgresql
+  sudo apt-get install -y python3 python3-venv python3-pip postgresql git
   # doar dacă psycopg2 cere capete de compilare:
   # sudo apt-get install -y libpq-dev build-essential
 
@@ -17,32 +17,41 @@ Aplicatie_Dima — Ghid rapid de deploy pe Ubuntu
 - Aplică schema (din folderul proiectului unde există schema.sql):
   PGPASSWORD='app_password' psql -U app_user -h localhost -d aplicatie_dima -f schema.sql
 
-3) Transferul proiectului pe server
+3) Transferul proiectului pe server (Metoda A — GitHub, recomandată)
 
-Metoda A — Git (recomandată)
 - Pe Windows (în folderul proiectului):
-  # inițializează repo, adaugă fișierele
-  git init
-  git add app.py schema.sql symbols.json
+  # verifică dacă repo-ul e inițializat și are remote către GitHub
+  git status
+  git remote -v
+  # dacă nu ai remote, creează repo-ul pe GitHub și configurează-l (ex. crstdanu/dima)
+  # SSH (preferat):
+  #   git remote add origin git@github.com:crstdanu/dima.git
+  # HTTPS (alternativ):
+  #   git remote add origin https://github.com/crstdanu/dima.git
+
+  # include dependințele în requirements.txt și versionează fișierele
   pip freeze > requirements.txt
-  git add requirements.txt .gitignore
-  git commit -m "Initial commit"
-  git remote add origin <git@github.com:org/repo.git>
+  git add .
+  git commit -m "Deploy: pregătire pentru server"
+  # asigură-te că ești pe branch-ul main
+  git branch --show-current
+  # prima împingere spre GitHub
   git push -u origin main
 
 - Pe serverul Ubuntu:
-  sudo apt-get install -y git
-  git clone <git@github.com:org/repo.git> /opt/aplicatie_dima
-  cd /opt/aplicatie_dima
+  # opțiunea 1: folosind SSH (recomandat)
+  #   generează cheie și adaug-o în GitHub > Settings > SSH and GPG keys
+  #   (rulează ca userul cu care vei clona)
+  ssh-keygen -t ed25519 -C "server-aplicatie-dima" -N "" -f ~/.ssh/id_ed25519
+  cat ~/.ssh/id_ed25519.pub
+  #   după ce ai adăugat cheia, testează accesul:
+  ssh -T git@github.com
+  #   clonează proiectul:
+  git clone git@github.com:crstdanu/dima.git /opt/aplicatie_dima
 
-Metoda B — Arhivă + scp (rapid, fără repo)
-- Pe Windows (Git Bash):
-  tar -czf aplicatie_dima.tgz app.py schema.sql symbols.json
-  scp aplicatie_dima.tgz user@server:/opt/
+  # opțiunea 2: folosind HTTPS (alternativ; necesită PAT sau login GitHub)
+  # git clone https://github.com/crstdanu/dima.git /opt/aplicatie_dima
 
-- Pe server:
-  mkdir -p /opt/aplicatie_dima
-  tar -xzf /opt/aplicatie_dima.tgz -C /opt/aplicatie_dima
   cd /opt/aplicatie_dima
 
 4) Pregătirea mediului Python (nu transfera .venv; creează-l pe server)
@@ -105,7 +114,25 @@ Metoda B — Arhivă + scp (rapid, fără repo)
   sudo systemctl start aplicatie_dima
   sudo journalctl -u aplicatie_dima -f
 
+9) Actualizare cod pe server (când faci modificări pe Windows și le împingi pe GitHub)
+  # pe Windows: git add/commit/push pe branch-ul main
+  # pe server:
+  cd /opt/aplicatie_dima
+  git pull --ff-only origin main
+  # dacă rulezi ca serviciu, repornește-l pentru a încărca noile schimbări
+  sudo systemctl restart aplicatie_dima
+
 Note:
 - Nu urca în git date sensibile (parole, chei). Ține fișierele .env doar pe server.
 - Nu transfera directorul .venv de pe Windows; creează-l pe Ubuntu.
 - Schema `schema.sql` este aliniată cu inserțiile din app.py și poate fi reaplicată oricând (idempotent pe CREATE IF NOT EXISTS).
+
+Anexă — Metoda B (rapidă, fără Git): Arhivă + scp
+- Pe Windows (Git Bash):
+  tar -czf aplicatie_dima.tgz app.py schema.sql symbols.json requirements.txt .gitignore
+  scp aplicatie_dima.tgz user@server:/opt/
+
+- Pe server:
+  mkdir -p /opt/aplicatie_dima
+  tar -xzf /opt/aplicatie_dima.tgz -C /opt/aplicatie_dima
+  cd /opt/aplicatie_dima

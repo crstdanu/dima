@@ -23,7 +23,8 @@ load_dotenv("config_db.env")
 # Citește simbolurile din json
 with open("symbols.json", "r") as f:
     symbols_data = json.load(f)
-symbols = symbols_data["symbols"]
+# Normalize all symbols to UPPER for consistent keys/logs
+symbols = [s.upper() for s in symbols_data["symbols"]]
 
 # Citește url-ul websocket din env și creează streams din symbols
 trade_streams = '/'.join([f"{symbol.lower()}@trade" for symbol in symbols])
@@ -131,68 +132,69 @@ def trim_order_book(ob):
             top_keys = sorted(side_dict.keys(), key=lambda k: float(k), reverse=True)[:ORDER_BOOK_LOCAL_LIMIT]
         else:
             top_keys = sorted(side_dict.keys(), key=lambda k: float(k))[:ORDER_BOOK_LOCAL_LIMIT]
-    ob[side_name] = {k: side_dict[k] for k in top_keys}
-#---------------------------------------------------------------------------------------------------------------------------
-async def process_update(symbol, data):
-    async with lock:
-        # Helper intern pentru a aplica update-ul pe OB-ul local
-        def apply_depth_update(ob_local, upd):
-            # Actualizează dict-urile bids/asks în O(1)
-            for price, qty in upd['b']:
-                update_side_dict(ob_local['bids'], price, qty)
-            for price, qty in upd['a']:
-                update_side_dict(ob_local['asks'], price, qty)
-            ob_local['lastUpdateId'] = upd['u']
-            # Limitează dimensiunea locală după aplicare
-            trim_order_book(ob_local)
+        ob[side_name] = {k: side_dict[k] for k in top_keys}
 
-        # Procesează bufferul conform regulilor Binance după ce avem snapshot
-        async def process_buffered_updates(symbol_key):
-            ob_local = order_books[symbol_key]
-            if not ob_local.get('buffer'):
-                return
-            started = False
-            new_buffer = []
-            for upd in ob_local['buffer']:
-                U_b = upd['U']
-                u_b = upd['u']
-                if u_b <= ob_local['lastUpdateId']:
-                    # vechi - ignoră
-                    continue
-                if not started:
-                    if U_b <= ob_local['lastUpdateId'] + 1 <= u_b:
-                        # bridging event - aplică și pornește lanțul
-                        apply_depth_update(ob_local, upd)
-                        # salvează doar update-urile aplicate efectiv în batch
-                        async with updates_batch_lock:
-                            updates_batch.append((
-                                symbol_key.upper(),
-                                upd['u'],
-                                datetime.utcnow(),
-                                json.dumps(upd['b']),
-                                json.dumps(upd['a'])
-                            ))
-                        started = True
-                    else:
-                        # nu s-a ajuns la bridging încă - continuă
-                        continue
-                else:
-                    # după bridging, aplică în ordine toate update-urile
+# --- Helpers for applying and processing buffered depth updates --------------------------
+def apply_depth_update(ob_local, upd):
+    """Apply a depth update to local dicts and advance lastUpdateId."""
+    for price, qty in upd.get('b', []):
+        update_side_dict(ob_local['bids'], price, qty)
+    for price, qty in upd.get('a', []):
+        update_side_dict(ob_local['asks'], price, qty)
+    ob_local['lastUpdateId'] = upd['u']
+    trim_order_book(ob_local)
+
+async def process_buffered_updates(symbol_key):
+    """Process buffered updates per Binance bridging rule and save only applied ones."""
+    async with lock:
+        ob_local = order_books.get(symbol_key)
+        if not ob_local:
+            return
+        buffer = ob_local.get('buffer') or []
+        if not buffer:
+            ob_local['syncing'] = False
+            return
+        started = False
+        for upd in list(buffer):
+            U_b = upd['U']
+            u_b = upd['u']
+            if u_b <= ob_local['lastUpdateId']:
+                continue
+            if not started:
+                if U_b <= ob_local['lastUpdateId'] + 1 <= u_b:
                     apply_depth_update(ob_local, upd)
                     async with updates_batch_lock:
                         updates_batch.append((
-                            symbol_key.upper(),
+                            symbol_key,
                             upd['u'],
                             datetime.utcnow(),
-                            json.dumps(upd['b']),
-                            json.dumps(upd['a'])
+                            json.dumps(upd.get('b', [])),
+                            json.dumps(upd.get('a', []))
                         ))
-            # Golește bufferul după procesare
-            ob_local['buffer'].clear()
-
+                    started = True
+                else:
+                    continue
+            else:
+                apply_depth_update(ob_local, upd)
+                async with updates_batch_lock:
+                    updates_batch.append((
+                        symbol_key,
+                        upd['u'],
+                        datetime.utcnow(),
+                        json.dumps(upd.get('b', [])),
+                        json.dumps(upd.get('a', []))
+                    ))
+        ob_local['buffer'].clear()
+        ob_local['syncing'] = False
+#---------------------------------------------------------------------------------------------------------------------------
+async def process_update(symbol, data):
+    # Normalize symbol
+    symbol = symbol.upper()
+    need_resync = False
+    async with lock:
         ob = order_books.get(symbol)
         if ob is None:
-            # Inițializează structura de lucru și bufferizează update-ul curent
+            # initialize and buffer first update
             order_books[symbol] = {
                 "lastUpdateId": 0,
                 "bids": {},
@@ -201,45 +203,36 @@ async def process_update(symbol, data):
                 "syncing": True,
                 "buffer": [data]
             }
-            # Sincronizează, apoi procesează bufferul (inclusiv acest update)
-            await sync_order_book(symbol)
-            await process_buffered_updates(symbol)
-            order_books[symbol]['syncing'] = False
-            return
-
-        # Dacă suntem în curs de sync sau nu e inițializat încă, bufferizează și revino mai târziu
-        if ob.get('syncing') or not ob.get('initialized'):
+            need_resync = True
+        elif ob.get('syncing') or not ob.get('initialized'):
             ob.setdefault('buffer', []).append(data)
             return
+        else:
+            lastUpdateId = ob['lastUpdateId']
+            U = data['U']
+            u = data['u']
+            if u <= lastUpdateId:
+                logging.info(f"[{symbol}] Ignorat update vechi u={u}, lastUpdateId={lastUpdateId}")
+                return
+            if U <= lastUpdateId + 1 <= u:
+                apply_depth_update(ob, data)
+                async with updates_batch_lock:
+                    updates_batch.append((
+                        symbol,
+                        u,
+                        datetime.utcnow(),
+                        json.dumps(data.get('b', [])),
+                        json.dumps(data.get('a', []))
+                    ))
+            else:
+                logging.warning(f"[{symbol}] Out of sync (U={U}, u={u}, lastUpdateId={lastUpdateId}). Buffering & resync...")
+                ob['syncing'] = True
+                ob.setdefault('buffer', []).append(data)
+                need_resync = True
 
-        lastUpdateId = ob['lastUpdateId']
-        U = data['U']
-        u = data['u']
-
-        # Ignoră update-urile vechi; nu le salva în DB
-        if u <= lastUpdateId:
-            logging.info(f"[{symbol}] Ignorat update vechi u={u}, lastUpdateId={lastUpdateId}")
-            return
-
-    # Aplică doar dacă respectă secvența; altfel pornește resync cu buffer
-    if U <= lastUpdateId + 1 <= u:
-            apply_depth_update(ob, data)
-            # salvează DOAR update-urile aplicate efectiv
-            async with updates_batch_lock:
-                updates_batch.append((
-                    symbol.upper(),
-                    u,
-                    datetime.utcnow(),
-                    json.dumps(data['b']),
-                    json.dumps(data['a'])
-                ))
-    else:
-            logging.warning(f"[{symbol.upper()}] Out of sync detected (U={U}, u={u}, lastUpdateId={lastUpdateId}). Buffering & resync...")
-            ob['syncing'] = True
-            ob.setdefault('buffer', []).append(data)
-            await sync_order_book(symbol)
-            await process_buffered_updates(symbol)
-            ob['syncing'] = False
+    if need_resync:
+        await sync_order_book(symbol)
+        await process_buffered_updates(symbol)
 
 #----------------------------------------------------------------------------------------------------------------------------------
 
@@ -318,7 +311,7 @@ async def listen_ws_trades():
                         message = await ws.recv()
                         msg = json.loads(message)
                         stream = msg['stream']
-                        symbol = stream.split('@')[0]
+                        symbol = stream.split('@')[0].upper()
                         data = msg['data']
 
                         # Procesăm doar trade
@@ -344,7 +337,7 @@ async def listen_ws_depth():
                         message = await ws.recv()
                         msg = json.loads(message)
                         stream = msg['stream']
-                        symbol = stream.split('@')[0]
+                        symbol = stream.split('@')[0].upper()
                         data = msg['data']
 
                         # Procesăm doar depth
@@ -485,7 +478,7 @@ async def listen_ws_ohlc_1m():
                         message = await ws.recv()
                         msg = json.loads(message)
                         stream = msg['stream']
-                        symbol = stream.split('@')[0]
+                        symbol = stream.split('@')[0].upper()
                         data = msg['data']
 
                         # Procesăm doar evenimente kline închise!
